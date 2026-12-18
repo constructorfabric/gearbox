@@ -118,6 +118,59 @@ Firebase Web SDK configuration belongs in the prepared product's public runtime
 configuration. User mappings, bearer tokens and private assets do not belong in
 GDL or UI source packages.
 
+## FrontX frontend
+
+Use `frontend = frontx_product(...)` to assemble an npm workspace with a FrontX shell,
+micro-frontends and their shared libraries. Package names, versions and dependencies
+come from `package.json`. Each micro-frontend declares its extensions in `mfe.json`.
+
+```python
+frontend = frontx_product(
+    source = "frontx-templates",
+    shell = path("template-shell"),
+    mfes = [
+        frontx_mfe(
+            source = "studio",
+            package = path("studio-frontend/src-app/mfe_packages/people-mfe"),
+            requires = ["studio-user", "account-management"],
+        ),
+    ],
+    libraries = [
+        frontx_library(
+            source = "studio",
+            package = path("studio-frontend/src-app/mfe_packages/shared"),
+        ),
+    ],
+    npm_lock = path("frontend.package-lock.json"),
+    entry_points = {"Portal": "/"},
+),
+```
+
+- The shell lists `src-app/mfe_packages/*` in its npm workspaces and provides a `build` script.
+- Packages inherit `frontx_product.source` when they omit their own source. If neither specifies a
+  source, paths are relative to the product file. The example uses two named sources declared by
+  the product.
+- `requires` names the backend gears a micro-frontend calls. Resolution checks that the selected
+  profile contains them (GBX0720) and keeps the frontend declaration in `product.lock`.
+- The shell keeps its libraries. A mounted library or micro-frontend replaces the shell package
+  at the same workspace directory. Each mounted package uses an exact dependency version carried
+  by the shell when that package is pinned to an exact version. Version ranges, aliases and local
+  links retain their original specifications. `frontend/frontx.lock.json` records the alignment.
+- The generated workspace excludes dotfiles, installed dependencies and package-root build output.
+
+### Build and deploy
+
+Prepare the npm lock for the assembled workspace. Generate `frontend/` with `npm_lock` unset
+and run `npm install --package-lock-only --ignore-scripts` there. Save the resulting
+`package-lock.json` beside the product file and set `npm_lock` to its path. Generate again to
+copy that lock into the workspace. The Dockerfile builds with `npm ci`. Refresh the tracked lock
+when a package or an aligned pin changes.
+
+Each profile emits an nginx configuration and a Dockerfile. Kubernetes profiles emit the
+frontend service and deployment in the umbrella chart and require an API gateway. nginx forwards
+`/cf/` to the gateway service. The shell can supply `public/env.js` at build time, and a
+deployment can supply it at runtime. nginx serves `/env.js` with `Cache-Control: no-store`.
+
 ## External database (GDL 1.1)
 
 Each `embedded`, `self_hosted` and `kubernetes` profile accepts an optional

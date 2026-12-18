@@ -10,7 +10,7 @@ fn invalid(message: impl Into<String>) -> GenerateError {
     GenerateError::Ui(message.into())
 }
 
-fn file(path: &str, bytes: impl Into<Vec<u8>>) -> Result<FileEntry, GenerateError> {
+pub(super) fn file(path: &str, bytes: impl Into<Vec<u8>>) -> Result<FileEntry, GenerateError> {
     let bytes = bytes.into();
     let binary_extension = Path::new(path)
         .extension()
@@ -65,6 +65,33 @@ fn npm_name(name: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
         })
+}
+
+/// Read the npm lock selected by the product without following paths outside it.
+pub(super) fn read_npm_lock(
+    input: &GenerateInput<'_>,
+    path: &str,
+) -> Result<(Value, Vec<u8>), GenerateError> {
+    let relative = RelPath::new(path).map_err(|e| invalid(e.to_string()))?;
+    let product_dir = input
+        .product_dir
+        .ok_or_else(|| invalid("npm_lock needs the product directory"))?
+        .canonicalize()
+        .map_err(|e| invalid(e.to_string()))?;
+    let actual = product_dir
+        .join(relative.as_str())
+        .canonicalize()
+        .map_err(|e| invalid(format!("npm lock `{path}`: {e}")))?;
+    if !actual.starts_with(&product_dir) {
+        return Err(invalid("npm lock escapes the product directory"));
+    }
+    if !actual.is_file() {
+        return Err(invalid(format!("npm lock `{path}` must be a file")));
+    }
+    let bytes = std::fs::read(actual).map_err(|e| invalid(format!("npm lock `{path}`: {e}")))?;
+    let npm = serde_json::from_slice(&bytes)
+        .map_err(|e| invalid(format!("npm lock JSON `{path}`: {e}")))?;
+    Ok((npm, bytes))
 }
 
 fn package(directory: &Path, folder: &str, role: &str) -> Result<Package, GenerateError> {
@@ -284,22 +311,7 @@ pub(super) fn files(input: &GenerateInput<'_>) -> Result<Vec<FileEntry>, Generat
         "workspaces":["packages/*"],"scripts":{"build":"tsc --noEmit && vite build","dev":"vite --host 127.0.0.1","test":"vitest run"},
         "dependencies":packages[1].manifest["dependencies"],"devDependencies":packages[1].manifest["devDependencies"]});
     let npm_lock = if let Some(path) = &ui.npm_lock {
-        let relative = RelPath::new(path).map_err(|e| invalid(e.to_string()))?;
-        let product_dir = input
-            .product_dir
-            .ok_or_else(|| invalid("npm_lock needs the product directory"))?
-            .canonicalize()
-            .map_err(|e| invalid(e.to_string()))?;
-        let actual = product_dir
-            .join(relative.as_str())
-            .canonicalize()
-            .map_err(|e| invalid(format!("npm lock: {e}")))?;
-        if !actual.starts_with(&product_dir) {
-            return Err(invalid("npm lock escapes the product directory"));
-        }
-        let bytes = std::fs::read(actual).map_err(|e| invalid(e.to_string()))?;
-        let npm: Value =
-            serde_json::from_slice(&bytes).map_err(|e| invalid(format!("npm lock JSON: {e}")))?;
+        let (npm, bytes) = read_npm_lock(input, path)?;
         if npm["lockfileVersion"] != 3
             || npm["packages"][""]["name"] != root["name"]
             || npm["packages"][""]["version"] != root["version"]
@@ -413,7 +425,7 @@ pub(super) fn files(input: &GenerateInput<'_>) -> Result<Vec<FileEntry>, Generat
 }
 
 /// The port the UI's nginx listens on inside its container.
-const UI_PORT: u16 = 8080;
+pub(super) const UI_PORT: u16 = 8080;
 
 #[cfg(test)]
 mod tests {
